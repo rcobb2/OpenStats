@@ -53,7 +53,8 @@ function TopAppsChart({ range, filters }) {
         />
         <Tooltip
           cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-          contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, fontSize: 13 }}
+          contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, fontSize: 13, color: 'var(--text)' }}
+          itemStyle={{ color: 'var(--text)' }}
           labelStyle={{ color: 'var(--text)' }}
           formatter={(v, _name, { payload }) => [
             // PromQL increase() extrapolates at the query-range edges, so a
@@ -124,7 +125,8 @@ function LabUsageChart({ range, filters, labs }) {
         />
         <Tooltip
           cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-          contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, fontSize: 13 }}
+          contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, fontSize: 13, color: 'var(--text)' }}
+          itemStyle={{ color: 'var(--text)' }}
           labelStyle={{ color: 'var(--text)' }}
           formatter={(v) => [`${v.toLocaleString(undefined, { maximumFractionDigits: 1 })} hrs`, 'active time']}
         />

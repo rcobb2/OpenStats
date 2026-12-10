@@ -513,7 +513,7 @@ function UtilizationChart({ range, filters }) {
         <Tooltip
           formatter={(v, name) => [mode === 'pct' ? `${v}%` : `${v} machines`, name]}
           labelFormatter={fmtTime}
-          contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, fontSize: 12 }}
+          contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, fontSize: 12, color: 'var(--text)' }}
         />
         {labs.length > 1 && <Legend wrapperStyle={{ fontSize: 12, paddingTop: 4 }} />}
         {labs.map((lab, i) => (
