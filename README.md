@@ -177,6 +177,10 @@ The central server (future) can push AI-informed mappings down to agents.
 | `openlabstats_installed_software_info` | Gauge | Installed software inventory |
 | `openlabstats_foreground_idle_seconds_total` | Counter | Seconds a window was focused but the user was idle past the idle threshold (not counted as foreground time) |
 | `openlabstats_session_helpers_connected` | Gauge | Per-session helpers currently delivering foreground/idle samples |
+| `openlabstats_session_helpers_desired` | Gauge | Attached user sessions that should have a helper (compare with `connected`) |
+| `openlabstats_session_helper_spawn_failures_total` | Counter | Failed helper launches |
+| `openlabstats_session_helper_exits_total` | Counter | Helper process exits |
+| `openlabstats_session_helper_samples_rejected_total` | Counter | Helper samples dropped by the session-ownership check |
 
 ## Grafana Dashboard
 
