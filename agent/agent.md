@@ -33,12 +33,27 @@ Defines all Prometheus metrics exposed by the agent:
 | `openlabstats_installed_software_info` | Gauge | name, version, publisher, hostname |
 | `openlabstats_foreground_idle_seconds_total` | Counter | hostname |
 | `openlabstats_session_helpers_connected` | Gauge | hostname |
+| `openlabstats_session_helpers_desired` | Gauge | hostname |
+| `openlabstats_session_helper_spawn_failures_total` | Counter | hostname |
+| `openlabstats_session_helper_exits_total` | Counter | hostname |
+| `openlabstats_session_helper_samples_rejected_total` | Counter | hostname |
 
 `foreground_idle_seconds_total` is time a foreground window was present but the
 user had been idle past the idle threshold (not credited to any app).
 `session_helpers_connected` is the number of session helpers delivering fresh
-samples; 0 on a Windows machine with someone signed in means foreground time is
-not being measured.
+samples. Compare it with `session_helpers_desired`, the number of *attached*
+sessions that should have one — not with `user_session_active`, which also
+counts disconnected and Fast-User-Switched-away sessions that correctly get no
+helper. When desired > connected, the counters say why:
+
+- `session_helper_spawn_failures_total` rising — the helper can't be launched
+  (`CreateProcessAsUser` / `launchctl asuser` failing; the error is in the log).
+- `session_helper_exits_total` rising fast — helpers start and die (normal
+  exits happen only at logoff or session switch).
+- `session_helper_samples_rejected_total` rising — helpers run, but the
+  foreground PID they report fails the session-ownership check, so every
+  sample is dropped.
+- none rising — the helper is alive but silent.
 
 ### `internal/monitor/wmi.go`
 

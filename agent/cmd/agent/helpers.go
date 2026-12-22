@@ -274,9 +274,16 @@ func (t *idleThreshold) Apply(s *enrollment.SystemSettings) {
 // health gauge, and the foreground poller that consumes the helpers' samples.
 func startForegroundTracking(ctx context.Context, tracker *monitor.Tracker, m *metrics.Metrics, idle *idleThreshold, logger *slog.Logger) {
 	hub := session.NewHub()
-	go session.NewSupervisor(hub, logger).Run(ctx)
-
 	hostname := metrics.Hostname()
+	desired := m.SessionHelpersDesired.WithLabelValues(hostname)
+	desired.Set(0)
+	go session.NewSupervisor(hub, logger).WithObserver(session.Observer{
+		Desired:        func(n int) { desired.Set(float64(n)) },
+		SpawnFailed:    func() { m.HelperSpawnFailures.Inc(hostname) },
+		Exited:         func() { m.HelperExits.Inc(hostname) },
+		SampleRejected: func() { m.HelperSamplesRejected.Inc(hostname) },
+	}).Run(ctx)
+
 	connected := m.SessionHelpersConnected.WithLabelValues(hostname)
 	connected.Set(0)
 	go func() {

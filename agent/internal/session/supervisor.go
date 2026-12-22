@@ -52,6 +52,24 @@ type helperState struct {
 	spawnWarn  bool // a spawn failure for this session has already been logged
 }
 
+// Observer receives supervisor health events so they can be exported as
+// metrics. Every field is optional. Together with the hub's connected count
+// they separate the ways a signed-in session can end up without foreground
+// data: no session wanted a helper (disconnected/switched-away), spawns fail,
+// helpers start and die, or helpers run but every sample is rejected.
+type Observer struct {
+	// Desired is called after each successful reconcile with the number of
+	// sessions that should have a helper.
+	Desired func(n int)
+	// SpawnFailed is called for each failed spawn attempt.
+	SpawnFailed func()
+	// Exited is called each time a running helper exits.
+	Exited func()
+	// SampleRejected is called for each sample whose PID failed the
+	// session-ownership check and was dropped.
+	SampleRejected func()
+}
+
 // Supervisor keeps one session helper alive per desired session and feeds
 // their samples into a Hub.
 type Supervisor struct {
@@ -59,6 +77,7 @@ type Supervisor struct {
 	logger *slog.Logger
 	plat   platform
 	now    func() time.Time
+	obs    Observer
 
 	mu       sync.Mutex
 	states   map[string]*helperState
@@ -76,6 +95,12 @@ func NewSupervisor(hub *Hub, logger *slog.Logger) *Supervisor {
 		return s
 	}
 	s.plat = plat
+	return s
+}
+
+// WithObserver sets the health-event callbacks. Call before Run.
+func (s *Supervisor) WithObserver(o Observer) *Supervisor {
+	s.obs = o
 	return s
 }
 
@@ -106,6 +131,9 @@ func (s *Supervisor) reconcile() {
 	if err != nil {
 		s.logger.Warn("session helper: could not enumerate sessions", "error", err)
 		return
+	}
+	if s.obs.Desired != nil {
+		s.obs.Desired(len(want))
 	}
 	wanted := make(map[string]target, len(want))
 	for _, t := range want {
@@ -157,6 +185,9 @@ func (s *Supervisor) start(t target, st *helperState, now time.Time) bool {
 			s.disabled = true
 			return false
 		}
+		if s.obs.SpawnFailed != nil {
+			s.obs.SpawnFailed()
+		}
 		s.mu.Lock()
 		first := !st.spawnWarn
 		st.spawnWarn = true
@@ -187,12 +218,32 @@ func (s *Supervisor) start(t target, st *helperState, now time.Time) bool {
 // pipe closes, then reaps it and records the exit for the back-off policy.
 func (s *Supervisor) watch(t target, st *helperState, p *proc, started time.Time) {
 	defer s.wg.Done()
-	err := ReadSamples(p.Stdout, s.plat.validator(t), func(sm Sample) { s.hub.Update(t.Key, sm) })
+	valid := s.plat.validator(t)
+	warned := false
+	validate := func(pid uint32) bool {
+		if valid(pid) {
+			return true
+		}
+		if s.obs.SampleRejected != nil {
+			s.obs.SampleRejected()
+		}
+		// Once per helper: a helper whose samples are all rejected looks
+		// exactly like a missing one in every other signal.
+		if !warned {
+			warned = true
+			s.logger.Warn("session helper: dropping sample for a PID outside the helper's session", "session", t.Key, "pid", pid)
+		}
+		return false
+	}
+	err := ReadSamples(p.Stdout, validate, func(sm Sample) { s.hub.Update(t.Key, sm) })
 	// Kill first: a helper that overran the line limit is still alive.
 	p.Kill()
 	p.Wait()
 	p.Stdout.Close()
 	s.hub.Remove(t.Key)
+	if s.obs.Exited != nil {
+		s.obs.Exited()
+	}
 
 	exited := s.now()
 	s.mu.Lock()

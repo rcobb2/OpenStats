@@ -39,6 +39,10 @@ type Metrics struct {
 	InstalledSoftware       *prometheus.GaugeVec
 	ForegroundIdleSeconds   *BaselineCounterVec
 	SessionHelpersConnected *prometheus.GaugeVec
+	SessionHelpersDesired   *prometheus.GaugeVec
+	HelperSpawnFailures     *BaselineCounterVec
+	HelperExits             *BaselineCounterVec
+	HelperSamplesRejected   *BaselineCounterVec
 
 	baselines []*BaselineCounterVec
 	handler   http.Handler
@@ -173,6 +177,38 @@ func newMetrics(reg prometheus.Registerer, gatherer prometheus.Gatherer) *Metric
 			},
 			[]string{"hostname"},
 		),
+		SessionHelpersDesired: prometheus.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Namespace: namespace,
+				Name:      "session_helpers_desired",
+				Help:      "Number of attached user sessions that should have a session helper (disconnected and switched-away sessions excluded). Compare with session_helpers_connected.",
+			},
+			[]string{"hostname"},
+		),
+		HelperSpawnFailures: NewBaselineCounterVec(prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "session_helper_spawn_failures_total",
+				Help:      "Failed attempts to launch a session helper into a user session.",
+			},
+			[]string{"hostname"},
+		)),
+		HelperExits: NewBaselineCounterVec(prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "session_helper_exits_total",
+				Help:      "Session helper process exits (normal at logoff; a fast-rising count means helpers are dying).",
+			},
+			[]string{"hostname"},
+		)),
+		HelperSamplesRejected: NewBaselineCounterVec(prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "session_helper_samples_rejected_total",
+				Help:      "Helper samples dropped because the reported PID was not in the helper's session.",
+			},
+			[]string{"hostname"},
+		)),
 	}
 
 	reg.MustRegister(
@@ -189,6 +225,10 @@ func newMetrics(reg prometheus.Registerer, gatherer prometheus.Gatherer) *Metric
 		m.InstalledSoftware,
 		m.ForegroundIdleSeconds.Vec(),
 		m.SessionHelpersConnected,
+		m.SessionHelpersDesired,
+		m.HelperSpawnFailures.Vec(),
+		m.HelperExits.Vec(),
+		m.HelperSamplesRejected.Vec(),
 	)
 
 	m.baselines = []*BaselineCounterVec{
@@ -199,6 +239,9 @@ func newMetrics(reg prometheus.Registerer, gatherer prometheus.Gatherer) *Metric
 		m.UserSessionLogins,
 		m.UserSessionSecondsTotal,
 		m.ForegroundIdleSeconds,
+		m.HelperSpawnFailures,
+		m.HelperExits,
+		m.HelperSamplesRejected,
 	}
 	m.handler = promhttp.HandlerFor(gatherer, promhttp.HandlerOpts{})
 
