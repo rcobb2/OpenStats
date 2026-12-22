@@ -219,17 +219,20 @@ type rolloutStatus struct {
 	GracePeriodSeconds int               `json:"gracePeriodSeconds"`
 	TargetPin          string            `json:"targetPin"`
 	InFlightGlobal     int               `json:"inFlightGlobal"`
+	MaxAttempts        int               `json:"maxAttempts"`
 	Platforms          []rolloutPlatform `json:"platforms"`
 }
 
 type rolloutPlatform struct {
-	Platform  string         `json:"platform"`
-	Target    string         `json:"target"`
-	Total     int            `json:"total"`
-	Updated   int            `json:"updated"`
-	Updating  int            `json:"updating"`
-	Pending   int            `json:"pending"`
-	ByVersion map[string]int `json:"byVersion"`
+	Platform    string         `json:"platform"`
+	Target      string         `json:"target"`
+	Total       int            `json:"total"`
+	Updated     int            `json:"updated"`
+	Updating    int            `json:"updating"`
+	Pending     int            `json:"pending"`
+	Failed      int            `json:"failed"`
+	FailedHosts []string       `json:"failedHosts"`
+	ByVersion   map[string]int `json:"byVersion"`
 }
 
 // promVector is the instant-vector shape every report endpoint returns.

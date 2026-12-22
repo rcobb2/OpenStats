@@ -254,14 +254,21 @@ function RolloutStatusCard({ rollout }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 3 }}>
               <span>{p.platform} → <strong>{p.target || '—'}</strong></span>
               <span style={{ color: 'var(--text-dim)' }}>
-                {p.updated}/{p.total} updated{p.updating ? `, ${p.updating} updating` : ''}{p.pending ? `, ${p.pending} pending` : ''}
+                {p.updated}/{p.total} updated{p.updating ? `, ${p.updating} updating` : ''}{p.pending ? `, ${p.pending} pending` : ''}{p.failed ? `, ${p.failed} failed` : ''}
               </span>
             </div>
             <div style={barStyle}>
               <div style={{ width: pct(p.updated), background: 'var(--success)' }} title={`updated: ${p.updated}`} />
               <div style={{ width: pct(p.updating), background: 'var(--warning)' }} title={`updating: ${p.updating}`} />
               <div style={{ width: pct(p.pending), background: 'var(--border)' }} title={`pending: ${p.pending}`} />
+              <div style={{ width: pct(p.failed || 0), background: 'var(--danger)' }} title={`failed: ${p.failed || 0}`} />
             </div>
+            {p.failedHosts?.length > 0 && (
+              <div className="hint" style={{ marginTop: 4 }}>
+                Gave up after {rollout.maxAttempts} attempts — reinstall manually or Force Update:{' '}
+                {p.failedHosts.join(', ')}
+              </div>
+            )}
           </div>
         );
       })}

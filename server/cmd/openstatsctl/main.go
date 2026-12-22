@@ -727,14 +727,21 @@ func rolloutStatusCmd(c *client, args []string) error {
 		fmt.Printf("target pin:  %s\n", rs.TargetPin)
 	}
 	fmt.Println()
-	t := newTable("PLATFORM", "TARGET", "UPDATED", "UPDATING", "PENDING", "TOTAL", "VERSIONS")
+	t := newTable("PLATFORM", "TARGET", "UPDATED", "UPDATING", "PENDING", "FAILED", "TOTAL", "VERSIONS")
+	var failed []string
 	for _, p := range rs.Platforms {
 		t.add(p.Platform, orDash(p.Target),
 			fmt.Sprintf("%d", p.Updated), fmt.Sprintf("%d", p.Updating),
-			fmt.Sprintf("%d", p.Pending), fmt.Sprintf("%d", p.Total),
+			fmt.Sprintf("%d", p.Pending), fmt.Sprintf("%d", p.Failed), fmt.Sprintf("%d", p.Total),
 			formatVersionCounts(p.ByVersion))
+		failed = append(failed, p.FailedHosts...)
 	}
 	t.render(os.Stdout)
+	if len(failed) > 0 {
+		// Only a manual reinstall (or a portal force-update) moves these now.
+		fmt.Printf("\nFAILED (offered the target %d times, never reached it; reinstall manually):\n  %s\n",
+			rs.MaxAttempts, strings.Join(failed, "\n  "))
+	}
 	return nil
 }
 

@@ -2193,6 +2193,10 @@ const docTemplate = `{
                 "status": {
                     "type": "string"
                 },
+                "updateAttempts": {
+                    "description": "UpdateAttempts is how many times it has been offered UpdateTargetVersion.",
+                    "type": "integer"
+                },
                 "updateOfferedAt": {
                     "description": "Staggered-rollout state. UpdateOfferedAt is nil when the agent is not\ncurrently in flight for an auto-update; UpdateTargetVersion is the version\nit was last offered toward.",
                     "type": "string"

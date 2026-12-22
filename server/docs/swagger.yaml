@@ -217,6 +217,9 @@ definitions:
         type: string
       status:
         type: string
+      updateAttempts:
+        description: UpdateAttempts is how many times it has been offered UpdateTargetVersion.
+        type: integer
       updateOfferedAt:
         description: |-
           Staggered-rollout state. UpdateOfferedAt is nil when the agent is not

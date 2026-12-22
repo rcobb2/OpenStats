@@ -12,6 +12,15 @@ import (
 	"github.com/rcobb/openlabstats-server/internal/store"
 )
 
+// maxRolloutAttempts is how many times one agent is offered the same target
+// version before the rollout gives up on it. Each failed attempt holds a slot
+// for a full grace period; an agent that can never install (seen in production:
+// 0.5.0 Macs whose self-update download used a 10s timeout) would otherwise
+// occupy slots indefinitely and starve every other agent. Such agents show as
+// "failed" in rollout status. A new target or reaching the target clears the
+// count; a manual force-update bypasses the cap entirely.
+const maxRolloutAttempts = 3
+
 // decideRolloutUpdate is the throttled, version-based half of the update
 // decision (the manual force-update path is handled separately in
 // RegisterAgent and takes priority). It returns the update URL to send this
@@ -52,7 +61,7 @@ func (s *Server) decideRolloutUpdate(ctx context.Context, req RegisterAgentReque
 	}
 
 	grace := time.Duration(settings.RolloutGraceSeconds) * time.Second
-	offered, err := s.store.ClaimUpdateSlot(ctx, req.ID, target, settings.RolloutMaxConcurrent, grace)
+	offered, err := s.store.ClaimUpdateSlot(ctx, req.ID, target, settings.RolloutMaxConcurrent, maxRolloutAttempts, grace)
 	if err != nil {
 		s.logger.Error("rollout slot claim failed", "agentID", req.ID, "error", err)
 		return ""
@@ -84,13 +93,17 @@ func platformLabel(osVersion string) string {
 
 // rolloutPlatformStatus is the per-platform rollout progress bucket.
 type rolloutPlatformStatus struct {
-	Platform  string         `json:"platform"`
-	Target    string         `json:"target"`
-	Total     int            `json:"total"`
-	Updated   int            `json:"updated"`
-	Updating  int            `json:"updating"`
-	Pending   int            `json:"pending"`
-	ByVersion map[string]int `json:"byVersion"`
+	Platform string `json:"platform"`
+	Target   string `json:"target"`
+	Total    int    `json:"total"`
+	Updated  int    `json:"updated"`
+	Updating int    `json:"updating"`
+	Pending  int    `json:"pending"`
+	// Failed agents are below target and out of rollout attempts for it; they
+	// need a manual reinstall or force-update. FailedHosts names them.
+	Failed      int            `json:"failed"`
+	FailedHosts []string       `json:"failedHosts,omitempty"`
+	ByVersion   map[string]int `json:"byVersion"`
 }
 
 // RolloutStatus godoc
@@ -159,6 +172,9 @@ func (s *Server) RolloutStatus(w http.ResponseWriter, r *http.Request) {
 		case a.UpdateOfferedAt != nil && a.UpdateOfferedAt.After(now.Add(-grace)):
 			b.Updating++
 			inFlightGlobal++
+		case a.UpdateTargetVersion == target && a.UpdateAttempts >= maxRolloutAttempts:
+			b.Failed++
+			b.FailedHosts = append(b.FailedHosts, a.Hostname)
 		default:
 			b.Pending++
 		}
@@ -169,6 +185,9 @@ func (s *Server) RolloutStatus(w http.ResponseWriter, r *http.Request) {
 		platforms = append(platforms, b)
 	}
 	sort.Slice(platforms, func(i, j int) bool { return platforms[i].Platform < platforms[j].Platform })
+	for _, p := range platforms {
+		sort.Strings(p.FailedHosts)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"autoUpdateEnabled":  settings.AutoUpdateEnabled,
@@ -176,6 +195,7 @@ func (s *Server) RolloutStatus(w http.ResponseWriter, r *http.Request) {
 		"gracePeriodSeconds": settings.RolloutGraceSeconds,
 		"targetPin":          settings.TargetAgentVersion,
 		"inFlightGlobal":     inFlightGlobal,
+		"maxAttempts":        maxRolloutAttempts,
 		"platforms":          platforms,
 	})
 }
