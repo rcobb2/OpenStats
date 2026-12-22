@@ -102,7 +102,12 @@ check). A "slot" is claimed via `store.ClaimUpdateSlot` (exact cap via a Postgre
 advisory lock) and held until the agent reports a version >= target
 (`ReleaseUpdateSlot`) or `rollout_grace_seconds` lapses. While in flight the
 server sends `""` rather than re-offering, so guard-less older agents don't stack
-installers. `GET /agents/rollout-status` reports per-platform progress. Nothing
+installers. An agent is offered the same target at most `maxRolloutAttempts` (3)
+times (`agents.update_attempts`); after that it is reported as `failed` (with
+`failedHosts`) and no longer holds a slot, so a machine that can never install
+can't starve the rest of the rollout. A new target or reaching the target
+resets the count; a portal Force Update bypasses the cap. `GET /agents/rollout-status` reports
+per-platform progress. Nothing
 here fires while `auto_update_enabled` is false — the fleet is frozen by default.
 
 ### `internal/installersync/`

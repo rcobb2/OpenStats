@@ -147,6 +147,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	ALTER TABLE agents ADD COLUMN IF NOT EXISTS update_offered_at TIMESTAMPTZ;
 	ALTER TABLE agents ADD COLUMN IF NOT EXISTS update_target_version TEXT NOT NULL DEFAULT '';
 	CREATE INDEX IF NOT EXISTS idx_agents_update_offered ON agents(update_offered_at);
+	-- Migration: how many times the agent has been offered update_target_version
+	-- without reaching it. Capped by ClaimUpdateSlot so an agent that can never
+	-- install stops holding a rollout slot every grace period.
+	ALTER TABLE agents ADD COLUMN IF NOT EXISTS update_attempts INT NOT NULL DEFAULT 0;
 
 	-- Migration: add ignored column to software_mappings if it doesn't exist
 	ALTER TABLE software_mappings ADD COLUMN IF NOT EXISTS ignored BOOLEAN NOT NULL DEFAULT FALSE;
@@ -177,9 +181,11 @@ type Agent struct {
 	// it was last offered toward.
 	UpdateOfferedAt     *time.Time `json:"updateOfferedAt,omitempty"`
 	UpdateTargetVersion string     `json:"updateTargetVersion,omitempty"`
-	LastSeen            time.Time  `json:"lastSeen"`
-	CreatedAt           time.Time  `json:"createdAt"`
-	UpdatedAt           time.Time  `json:"updatedAt"`
+	// UpdateAttempts is how many times it has been offered UpdateTargetVersion.
+	UpdateAttempts int       `json:"updateAttempts,omitempty"`
+	LastSeen       time.Time `json:"lastSeen"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // UpsertAgent registers or updates an agent (idempotent on hostname).
@@ -252,7 +258,7 @@ func (s *Store) UpsertAgent(ctx context.Context, a *Agent) error {
 // ListAgents returns all enrolled agents.
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, hostname, ip_address, os_version, agent_version, lab_id, port, status, pending_update, update_offered_at, update_target_version, last_seen, created_at, updated_at
+		SELECT id, hostname, ip_address, os_version, agent_version, lab_id, port, status, pending_update, update_offered_at, update_target_version, update_attempts, last_seen, created_at, updated_at
 		FROM agents ORDER BY hostname`)
 	if err != nil {
 		return nil, err
@@ -262,7 +268,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	var agents []Agent
 	for rows.Next() {
 		var a Agent
-		if err := rows.Scan(&a.ID, &a.Hostname, &a.IPAddress, &a.OSVersion, &a.AgentVersion, &a.LabID, &a.Port, &a.Status, &a.PendingUpdate, &a.UpdateOfferedAt, &a.UpdateTargetVersion, &a.LastSeen, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Hostname, &a.IPAddress, &a.OSVersion, &a.AgentVersion, &a.LabID, &a.Port, &a.Status, &a.PendingUpdate, &a.UpdateOfferedAt, &a.UpdateTargetVersion, &a.UpdateAttempts, &a.LastSeen, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		agents = append(agents, a)
@@ -274,9 +280,9 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 func (s *Store) GetAgent(ctx context.Context, id string) (*Agent, error) {
 	a := &Agent{}
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, hostname, ip_address, os_version, agent_version, lab_id, port, status, pending_update, update_offered_at, update_target_version, last_seen, created_at, updated_at
+		SELECT id, hostname, ip_address, os_version, agent_version, lab_id, port, status, pending_update, update_offered_at, update_target_version, update_attempts, last_seen, created_at, updated_at
 		FROM agents WHERE id = $1`, id).
-		Scan(&a.ID, &a.Hostname, &a.IPAddress, &a.OSVersion, &a.AgentVersion, &a.LabID, &a.Port, &a.Status, &a.PendingUpdate, &a.UpdateOfferedAt, &a.UpdateTargetVersion, &a.LastSeen, &a.CreatedAt, &a.UpdatedAt)
+		Scan(&a.ID, &a.Hostname, &a.IPAddress, &a.OSVersion, &a.AgentVersion, &a.LabID, &a.Port, &a.Status, &a.PendingUpdate, &a.UpdateOfferedAt, &a.UpdateTargetVersion, &a.UpdateAttempts, &a.LastSeen, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -354,14 +360,22 @@ func (s *Store) TakeAgentPendingUpdate(ctx context.Context, id string) (string, 
 //   - renew: the agent was already offered this same target within the grace
 //     window — return false (send ""), leaving the slot held and the timestamp
 //     untouched. Re-sending would make old, guard-less agents restack installers.
+//
 //   - claim: not currently in flight (never offered, a different/newer target, or
 //     the grace window lapsed) — take a transaction advisory lock, count agents
 //     still in flight, and if under maxConcurrent, stamp update_offered_at=NOW().
 //
-// maxConcurrent == 0 means unlimited (the count is skipped). The advisory lock is
-// only taken on a genuine claim attempt, so the common renew/idle heartbeats do
-// not serialize.
-func (s *Store) ClaimUpdateSlot(ctx context.Context, agentID, target string, maxConcurrent int, grace time.Duration) (bool, error) {
+//   - exhausted: the agent has already been offered this same target
+//     maxAttempts times and is still below it — return false without claiming.
+//     It will never install (e.g. an old agent whose self-update is broken), and
+//     re-offering it every grace period would pin a slot forever. A new target
+//     or reaching the target resets the count; a manual force-update (which
+//     never goes through here) bypasses it.
+//
+// maxConcurrent == 0 means unlimited (the count is skipped); maxAttempts == 0
+// means no cap. The advisory lock is only taken on a genuine claim attempt, so
+// the common renew/idle heartbeats do not serialize.
+func (s *Store) ClaimUpdateSlot(ctx context.Context, agentID, target string, maxConcurrent, maxAttempts int, grace time.Duration) (bool, error) {
 	graceSecs := int64(grace.Seconds())
 
 	tx, err := s.pool.Begin(ctx)
@@ -372,17 +386,22 @@ func (s *Store) ClaimUpdateSlot(ctx context.Context, agentID, target string, max
 
 	// Cheap pre-check: is this agent already in flight for this exact target?
 	var withinGrace bool
+	var attempts int
 	if err := tx.QueryRow(ctx, `
 		SELECT update_offered_at IS NOT NULL
 		   AND update_offered_at > NOW() - ($2 * INTERVAL '1 second')
-		   AND update_target_version = $3
+		   AND update_target_version = $3,
+		       CASE WHEN update_target_version = $3 THEN update_attempts ELSE 0 END
 		FROM agents WHERE id = $1`,
 		agentID, graceSecs, target,
-	).Scan(&withinGrace); err != nil {
+	).Scan(&withinGrace, &attempts); err != nil {
 		return false, err
 	}
 	if withinGrace {
 		return false, tx.Commit(ctx) // renew — still installing, send "" this tick
+	}
+	if maxAttempts > 0 && attempts >= maxAttempts {
+		return false, tx.Commit(ctx) // exhausted — stop offering this target
 	}
 
 	// Genuine claim attempt: serialize so the concurrency cap is exact.
@@ -406,7 +425,9 @@ func (s *Store) ClaimUpdateSlot(ctx context.Context, agentID, target string, max
 	}
 
 	if _, err := tx.Exec(ctx, `
-		UPDATE agents SET update_offered_at = NOW(), update_target_version = $2, updated_at = NOW()
+		UPDATE agents SET update_offered_at = NOW(),
+		       update_attempts = CASE WHEN update_target_version = $2 THEN update_attempts + 1 ELSE 1 END,
+		       update_target_version = $2, updated_at = NOW()
 		WHERE id = $1`, agentID, target); err != nil {
 		return false, err
 	}
@@ -418,7 +439,7 @@ func (s *Store) ClaimUpdateSlot(ctx context.Context, agentID, target string, max
 // when it is no longer a rollout candidate. No-op when nothing is held.
 func (s *Store) ReleaseUpdateSlot(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx,
-		`UPDATE agents SET update_offered_at = NULL, update_target_version = '', updated_at = NOW()
+		`UPDATE agents SET update_offered_at = NULL, update_target_version = '', update_attempts = 0, updated_at = NOW()
 		 WHERE id = $1 AND update_offered_at IS NOT NULL`, id)
 	return err
 }
